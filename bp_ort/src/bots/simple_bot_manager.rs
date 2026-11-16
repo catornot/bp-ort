@@ -13,9 +13,8 @@ use rrplug::{
     prelude::*,
 };
 use shared::{
-    bindings::EngineFunctions,
-    bindings::{ENGINE_FUNCTIONS, SERVER_FUNCTIONS},
-    utils::nudge_type,
+    bindings::{ENGINE_FUNCTIONS, EngineFunctions, SERVER_FUNCTIONS},
+    utils::{get_c_char_array, nudge_type},
 };
 use std::ops::Not;
 
@@ -24,12 +23,19 @@ static MIN_CONVAR: OnceCell<ConVarStruct> = OnceCell::new();
 static TARGET_CONVAR: OnceCell<ConVarStruct> = OnceCell::new();
 static ENABLED_CONVAR: OnceCell<ConVarStruct> = OnceCell::new();
 
+#[derive(Debug, Clone, Copy)]
+enum BotManagerState {
+    Inactive,
+    Active,
+    RemoveOnly,
+}
+
 #[derive(Debug, Clone)]
 pub struct ManagerData {
     max: u32,
     target: u32,
     min: u32,
-    pub enabled: bool,
+    state: BotManagerState,
     active: bool,
     bots_to_spawn: u32,
     bots_to_remove: u32,
@@ -41,11 +47,20 @@ impl Default for ManagerData {
             max: 8,
             target: 4,
             min: 2,
-            enabled: false,
+            state: BotManagerState::Inactive,
             active: false,
             bots_to_spawn: 0,
             bots_to_remove: 0,
         }
+    }
+}
+
+impl ManagerData {
+    pub fn is_enabled(&self) -> bool {
+        matches!(
+            self.state,
+            BotManagerState::Active | BotManagerState::RemoveOnly
+        )
     }
 }
 
@@ -112,7 +127,7 @@ pub fn register_manager_vars(_: &EngineData, token: EngineToken) {
                     "bot_manager_enabled",
                     "0",
                     FCVAR_GAMEDLL as i32,
-                    "toggles the bot manager on and off",
+                    "0 = no bot manager; 1 = full bot manager; 2 = only bots leaving",
                 )
             },
             token,
@@ -166,7 +181,7 @@ pub fn check_player_amount(plugin: &super::Bots, token: EngineToken) -> Result<(
     }
 
     unsafe {
-        let curr_level = cstring_to_string((*engine_funcs.server).m_szMapName.as_ptr());
+        let curr_level = get_c_char_array(&(*engine_funcs.server).m_szMapName).unwrap_or_default();
         const LOBBY: &str = "mp_lobby";
 
         // a bit of a hack to work around weird issues bots can encounter during the limbo where loading is still happening but everything is marked as ready
@@ -200,7 +215,9 @@ pub fn check_player_amount(plugin: &super::Bots, token: EngineToken) -> Result<(
             });
     let total_players = real_players + fake_playes;
 
-    manager_data.bots_to_spawn = if real_players == 0 {
+    manager_data.bots_to_spawn = if matches!(manager_data.state, BotManagerState::RemoveOnly) {
+        0
+    } else if real_players == 0 {
         0
     } else if total_players < manager_data.target {
         manager_data.target - total_players
@@ -239,8 +256,16 @@ pub fn check_player_amount(plugin: &super::Bots, token: EngineToken) -> Result<(
 
 #[rrplug::convar]
 fn bot_manager_enabled() -> Option<()> {
-    crate::PLUGIN.wait().bots.manager_data.lock().enabled =
-        ENABLED_CONVAR.get()?.get_value_i32().unsigned_abs() == 1;
+    crate::PLUGIN.wait().bots.manager_data.lock().state =
+        match ENABLED_CONVAR.get()?.get_value_i32().unsigned_abs() {
+            0 => BotManagerState::Inactive,
+            1 => BotManagerState::Active,
+            2 => BotManagerState::RemoveOnly,
+            _ => {
+                log::error!("unknown bot manager state");
+                return None;
+            }
+        };
     None
 }
 

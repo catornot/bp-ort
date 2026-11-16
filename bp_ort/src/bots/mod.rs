@@ -367,7 +367,7 @@ impl Plugin for Bots {
     }
 
     fn runframe(&self, engine_token: EngineToken) {
-        if self.manager_data.lock().enabled
+        if self.manager_data.lock().is_enabled()
             && SQVM_SERVER
                 .get(engine_token)
                 .try_borrow()
